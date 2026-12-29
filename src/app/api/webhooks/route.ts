@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { count, desc, eq, max } from "drizzle-orm";
+import { count, desc, eq, inArray, max } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
 import { getDb } from "@/db";
 import { webhookDeliveries, webhooks } from "@/db/schema";
@@ -12,6 +12,10 @@ import { webhookSchema } from "@/lib/validators";
 import { readJsonBody } from "@/lib/http/request";
 import { RequestBodyTooLargeError } from "@/lib/http/errors";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
+import { authorizeSecurityChange } from "@/lib/auth/webauthn/authorize";
+import { authError } from "@/lib/http/auth-error";
+import { recordActivity } from "@/lib/activity/record";
 
 export async function GET(request: Request) {
 	const env = getEnv();
@@ -35,6 +39,7 @@ export async function GET(request: Request) {
 			lastAttemptAt: max(webhookDeliveries.lastAttemptAt),
 		})
 		.from(webhookDeliveries)
+		.where(inArray(webhookDeliveries.webhookId, db.select({ id: webhooks.id }).from(webhooks).where(eq(webhooks.userId, user.id))))
 		.groupBy(webhookDeliveries.webhookId, webhookDeliveries.status);
 
 	return NextResponse.json({
@@ -70,6 +75,11 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 	}
 
+	// A webhook copies message content to an outside URL: creating one needs fresh proof.
+	if (!(await authorizeSecurityChange(env, user, getSessionTokenFromRequestHeaders(request), parsed.data, "webhook.change"))) {
+		return authError("verification_failed", 401);
+	}
+
 	const secret = newId("whsec");
 	const db = getDb(env);
 	const id = newId("wh");
@@ -83,6 +93,8 @@ export async function POST(request: Request) {
 		enabled: true,
 		maxAttempts: parsed.data.maxAttempts,
 	});
+
+	await recordActivity(env, { type: "webhook.created", actorUserId: user.id, metadata: { name: parsed.data.description?.trim() || id }, request });
 
 	// The signing secret is shown once, at creation time, and never returned again.
 	return NextResponse.json({ id, url: parsed.data.url, secret, events: parsed.data.events });

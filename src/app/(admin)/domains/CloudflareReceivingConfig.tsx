@@ -4,7 +4,6 @@ import { useState } from "react";
 import { useLanguage } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
 import { runReceivingSetup } from "./api";
-import { StatusRow } from "./status-row";
 
 type Props = {
 	domainId: string;
@@ -14,7 +13,7 @@ type Props = {
 	onChanged?: () => void;
 };
 
-/** Email Routing status for the zone, with a setup that also deals with conflicting MX records. */
+/** Status of the default receiver (Email Routing, or the server and relay off Workers), with a setup that also deals with conflicting MX records. */
 export default function CloudflareReceivingConfig({ domainId, routingOk, routingLabel, manual, onChanged }: Props) {
 	const { t } = useLanguage();
 	const [busy, setBusy] = useState(false);
@@ -31,22 +30,14 @@ export default function CloudflareReceivingConfig({ domainId, routingOk, routing
 	}
 
 	return (
-		<div className="space-y-2">
-			<ul className="space-y-2">
-				<StatusRow
-					ok={routingOk}
-					title={t("domains.emailRouting")}
-					hint={t("domains.emailRoutingHint")}
-					action={!routingOk ? (
-						<Button size="sm" variant="outline" className="bg-white" disabled={busy || manual} title={manual ? t("domains.manualDns") : undefined} onClick={() => void setup()}>
-							{busy ? t("domains.settingUp") : t("domains.setup")}
-						</Button>
-					) : undefined}
-				>
-					{routingLabel}
-				</StatusRow>
-			</ul>
-			{error && <p role="alert" className="text-xs text-red-600">{error}</p>}
-		</div>
+		<>
+			<span>{routingLabel}</span>
+			{!routingOk && !manual && (
+				<Button size="sm" variant="outline" className="bg-white" disabled={busy} onClick={() => void setup()}>
+					{busy ? t("domains.settingUp") : t("domains.setup")}
+				</Button>
+			)}
+			{error && <span role="alert" className="text-danger">{error}</span>}
+		</>
 	);
 }

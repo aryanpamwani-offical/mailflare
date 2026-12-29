@@ -7,6 +7,11 @@ import { loadOwnedWebhook } from "./utils";
 import type { WebhookRouteParams } from "./types";
 import { newId } from "@/lib/ids";
 import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
+import { readJsonObject } from "@/lib/http/request";
+import { getSessionTokenFromRequestHeaders } from "@/lib/auth/session";
+import { authorizeSecurityChange } from "@/lib/auth/webauthn/authorize";
+import { authError } from "@/lib/http/auth-error";
+import { recordActivity } from "@/lib/activity/record";
 
 export async function GET(request: Request, { params }: WebhookRouteParams) {
 	const { id } = await params;
@@ -33,9 +38,19 @@ export async function PATCH(request: Request, { params }: WebhookRouteParams) {
 	if (loaded.error) return loaded.error;
 	if (!hasValidSessionMutationOrigin(request)) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
 
-	const parsed = webhookUpdateSchema.safeParse(await request.json());
+	const parsed = webhookUpdateSchema.safeParse(await readJsonObject(request));
 	if (!parsed.success) {
 		return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+	}
+
+	// Pointing a webhook at another URL, sending it more kinds of message, or switching a disabled one back on
+	// widens where mail content goes.
+	const storedEvents = parseWebhookEvents(loaded.hook.events);
+	const widens = (parsed.data.url !== undefined && parsed.data.url !== loaded.hook.url)
+		|| (parsed.data.events?.some((event) => !storedEvents.includes(event)) ?? false)
+		|| (parsed.data.enabled === true && !loaded.hook.enabled);
+	if (widens && !(await authorizeSecurityChange(loaded.env, loaded.user, getSessionTokenFromRequestHeaders(request), parsed.data, "webhook.change"))) {
+		return authError("verification_failed", 401);
 	}
 
 	const updates: Partial<typeof webhooks.$inferInsert> = {};
@@ -63,5 +78,6 @@ export async function DELETE(request: Request, { params }: WebhookRouteParams) {
 
 	// Deliveries cascade with the webhook row.
 	await loaded.db.delete(webhooks).where(eq(webhooks.id, id));
+	await recordActivity(loaded.env, { type: "webhook.deleted", actorUserId: loaded.user.id, metadata: { name: loaded.hook.description || id }, request });
 	return NextResponse.json({ ok: true });
 }

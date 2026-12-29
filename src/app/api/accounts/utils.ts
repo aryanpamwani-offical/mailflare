@@ -1,3 +1,4 @@
+import { recordAccessDenied } from "@/lib/activity/record";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import type { getDb } from "@/db";
@@ -107,6 +108,13 @@ export function accountListItemFromUser(user: {
 	};
 }
 
+/** Recovery addresses are personal; the list shows them only to an admin who manages users. */
+export function withoutAccountContacts<T extends { resetEmail?: string | null }>(item: T): Omit<T, "resetEmail"> {
+	const rest = { ...item };
+	delete rest.resetEmail;
+	return rest;
+}
+
 /** Admin session on an installation licensed for Team-only mailbox sharing. */
 export async function requireTeamSharingAdmin(request: Request) {
 	const access = await requireTeamAdmin(request);
@@ -121,6 +129,7 @@ export async function requireTeamAdmin(request: Request) {
 	const env = getEnv();
 	try {
 		const user = await requireUser(env, request);
+		if (user.role !== "admin") await recordAccessDenied(env, user.id, "accounts", request);
 		assertAdmin(user);
 		if (!(await getLicenseEntitlements(env)).canManageAccounts) {
 			return {
